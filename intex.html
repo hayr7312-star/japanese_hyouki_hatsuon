@@ -1,0 +1,1115 @@
+import React, { useState, useRef, useEffect } from 'react';
+import { 
+  Sparkles, 
+  Trash2, 
+  Volume2, 
+  Mic, 
+  Square, 
+  CheckCircle2, 
+  History, 
+  PenTool, 
+  FileText, 
+  HelpCircle,
+  Play,
+  RotateCcw,
+  BookOpen
+} from 'lucide-react';
+
+const DEFAULT_SENTENCE = {
+  japanese: "ありがとう",
+  romaji: "Arigatou",
+  korean: "고마워요",
+  description: "손글씨 캔버스에 글씨를 쓰면 AI가 다른 문장도 완벽하게 판독해 줍니다!"
+};
+
+export default function HiraganaGarden() {
+  // Current active sentence generated from handwriting or chosen from history
+  const [currentSentence, setCurrentSentence] = useState(DEFAULT_SENTENCE);
+  
+  // History of handwritten and recognized sentences
+  const [historyList, setHistoryList] = useState([
+    {
+      id: 1,
+      japanese: "こんにちは",
+      romaji: "Konnichiwa",
+      korean: "안녕하세요",
+      score: 95,
+      date: "기본 예시 문장"
+    },
+    {
+      id: 2,
+      japanese: "ありがとう",
+      romaji: "Arigatou",
+      korean: "고마워요",
+      score: 88,
+      date: "기본 예시 문장"
+    }
+  ]);
+
+  const canvasRef = useRef(null);
+  const [isDrawing, setIsDrawing] = useState(false);
+  const [brushColor, setBrushColor] = useState("#1E293B");
+  const [brushWidth, setBrushWidth] = useState(6);
+  
+  const [isPlayingNative, setIsPlayingNative] = useState(false);
+  const [selectedVoice, setSelectedVoice] = useState("Aoede"); // Aoede, Leda, Kore, Puck
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [userAudioBlob, setUserAudioBlob] = useState(null);
+  const [userAudioUrl, setUserAudioUrl] = useState(null);
+  
+  const mediaRecorderRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const recordingTimerRef = useRef(null);
+
+  const [writingGrading, setWritingGrading] = useState(null);
+  const [isGradingWriting, setIsGradingWriting] = useState(false);
+  const [pronunciationGrading, setPronunciationGrading] = useState(null);
+  const [isGradingPronunciation, setIsGradingPronunciation] = useState(false);
+
+  const [activeTab, setActiveTab] = useState("writing"); // "writing" or "speaking"
+  const [showGuide, setShowGuide] = useState(true);
+
+  useEffect(() => {
+    initCanvas();
+    const handleResize = () => {
+      // Avoid clearing canvas path during simple layout shifts if possible, but redraw grid
+      initCanvas();
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [activeTab]);
+
+  const initCanvas = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    
+    const rect = canvas.getBoundingClientRect();
+    const width = rect.width;
+    const height = (width / 6) * 5; // 6 columns x 5 rows ratio
+    
+    canvas.width = width;
+    canvas.height = height;
+    
+    // Background fill
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, width, height);
+    
+    drawGrid();
+  };
+
+  const drawGrid = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    const width = canvas.width;
+    const height = canvas.height;
+
+    const cols = 6;
+    const rows = 5;
+    const cellW = width / cols;
+    const cellH = height / rows;
+
+    ctx.strokeStyle = "#F1F5F9";
+    ctx.lineWidth = 2;
+    
+    // Draw outer & inner grids
+    for (let r = 0; r <= rows; r++) {
+      ctx.beginPath();
+      ctx.moveTo(0, r * cellH);
+      ctx.lineTo(width, r * cellH);
+      ctx.stroke();
+    }
+    
+    for (let c = 0; c <= cols; c++) {
+      ctx.beginPath();
+      ctx.moveTo(c * cellW, 0);
+      ctx.lineTo(c * cellW, height);
+      ctx.stroke();
+    }
+
+    // Grid details (numbers and dotted center lines)
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const x = c * cellW;
+        const y = r * cellH;
+        const cellNum = r * cols + c + 1;
+
+        // Box Number label
+        ctx.fillStyle = "#94A3B8";
+        ctx.font = "bold 12px sans-serif";
+        ctx.fillText(cellNum.toString(), x + 8, y + 20);
+
+        // Center helper dotted lines
+        ctx.strokeStyle = "#E2E8F0";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+
+        ctx.beginPath();
+        ctx.moveTo(x + cellW / 2, y);
+        ctx.lineTo(x + cellW / 2, y + cellH);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(x, y + cellH / 2);
+        ctx.lineTo(x + cellW, y + cellH / 2);
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+      }
+    }
+  };
+
+  const startDrawing = (e) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    
+    const coords = getEventCoords(e);
+    if (!coords) return;
+
+    ctx.beginPath();
+    ctx.moveTo(coords.x, coords.y);
+    ctx.strokeStyle = brushColor;
+    ctx.lineWidth = brushWidth;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    setIsDrawing(true);
+  };
+
+  const draw = (e) => {
+    if (!isDrawing) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    
+    const coords = getEventCoords(e);
+    if (!coords) return;
+
+    ctx.lineTo(coords.x, coords.y);
+    ctx.stroke();
+  };
+
+  const stopDrawing = () => {
+    setIsDrawing(false);
+  };
+
+  const getEventCoords = (e) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    
+    if (e.touches && e.touches.length > 0) {
+      return {
+        x: e.touches[0].clientX - rect.left,
+        y: e.touches[0].clientY - rect.top
+      };
+    }
+    return {
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top
+    };
+  };
+
+  const clearCanvas = () => {
+    initCanvas();
+    setWritingGrading(null);
+  };
+
+  const executeApiCall = async (endpoint, payload) => {
+    const apiKey = ""; 
+    const url = `https://generativelanguage.googleapis.com/v1beta/${endpoint}?key=${apiKey}`;
+    
+    let delay = 1000;
+    for (let i = 0; i < 3; i++) {
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (response.status === 429) {
+          await new Promise(res => setTimeout(res, delay));
+          delay *= 2;
+          continue;
+        }
+        return await response.json();
+      } catch (error) {
+        if (i === 2) throw error;
+        await new Promise(res => setTimeout(res, delay));
+        delay *= 2;
+      }
+    }
+  };
+
+  // Convert raw signed short integers to wav container
+  const pcmToWav = (pcm16, sampleRate) => {
+    const buffer = new ArrayBuffer(44 + pcm16.length * 2);
+    const view = new DataView(buffer);
+
+    const writeString = (v, offset, string) => {
+      for (let i = 0; i < string.length; i++) {
+        v.setUint8(offset + i, string.charCodeAt(i));
+      }
+    };
+
+    writeString(view, 0, 'RIFF');
+    view.setUint32(4, 36 + pcm16.length * 2, true);
+    writeString(view, 8, 'WAVE');
+    writeString(view, 12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); 
+    view.setUint16(22, 1, true); 
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeString(view, 36, 'data');
+    view.setUint32(40, pcm16.length * 2, true);
+
+    for (let i = 0; i < pcm16.length; i++) {
+      view.setInt16(44 + i * 2, pcm16[i], true);
+    }
+
+    return new Blob([buffer], { type: 'audio/wav' });
+  };
+
+  const base64ToArrayBuffer = (base64) => {
+    const binaryString = window.atob(base64);
+    const len = binaryString.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binaryString.charCodeAt(i);
+    }
+    return bytes.buffer;
+  };
+
+  const blobToBase64 = (blob) => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const base64String = reader.result.split(',')[1];
+        resolve(base64String);
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  };
+
+  const playNativeSpeech = async () => {
+    if (!currentSentence || isPlayingNative) return;
+    setIsPlayingNative(true);
+
+    try {
+      const textToRead = `정확히 천천히 발음해줘: ${currentSentence.japanese}`;
+      const payload = {
+        contents: [{
+          parts: [{ text: textToRead }]
+        }],
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: selectedVoice }
+            }
+          }
+        }
+      };
+
+      const result = await executeApiCall("models/gemini-2.5-flash-preview-tts:generateContent", payload);
+      const part = result?.candidates?.[0]?.content?.parts?.[0];
+      const audioData = part?.inlineData?.data;
+      const mimeType = part?.inlineData?.mimeType;
+
+      if (audioData && mimeType && mimeType.startsWith("audio/")) {
+        const sampleRateMatch = mimeType.match(/rate=(\d+)/);
+        const sampleRate = sampleRateMatch ? parseInt(sampleRateMatch[1], 10) : 24000;
+        
+        const pcmData = base64ToArrayBuffer(audioData);
+        const pcm16 = new Int16Array(pcmData);
+        const wavBlob = pcmToWav(pcm16, sampleRate);
+        const audioUrl = URL.createObjectURL(wavBlob);
+        
+        const audio = new Audio(audioUrl);
+        audio.onended = () => {
+          setIsPlayingNative(false);
+        };
+        audio.onerror = () => {
+          setIsPlayingNative(false);
+        };
+        await audio.play();
+      } else {
+        setIsPlayingNative(false);
+      }
+    } catch (error) {
+      console.error("TTS playback error:", error);
+      setIsPlayingNative(false);
+    }
+  };
+
+  const checkHandwriting = async () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    setIsGradingWriting(true);
+    setWritingGrading(null);
+
+    try {
+      const base64DataWithHeader = canvas.toDataURL("image/png");
+      const base64Image = base64DataWithHeader.split(',')[1];
+
+      const userInstruction = `이 캔버스 이미지는 사용자가 원하는 일본어(히라가나) 문장을 6열 5행(총 30칸) 격자 원고지 배경 위에 손글씨로 쓴 이미지입니다. 
+      아래 세부 지침에 따라 이미지를 철저히 판독(OCR)하고 평가해주세요.
+
+      1. 일본어 판독(OCR):
+         - 사용자가 적은 히라가나 글자들을 빠짐없이 순서대로 정확하게 판별해 주세요. 
+         - 만약 완전히 빈 캔버스라면 "인식된 글자가 없습니다"라고 응답해 주세요.
+      2. 한국어 번역 & 로마자 음독 생성:
+         - 식별된 일본어 문장에 대한 가장 자연스러운 한국어 번역과 로마자 발음 표기(Romaji)를 생성해 주세요.
+      3. 필기 예술성 및 형태 채점 (0 ~ 100점):
+         - 원고지 격자 칸에 글자가 일관되게 자리 잡았는지 (정렬 상태).
+         - 선의 곧음, 곡선 처리, 획의 비례 등 히라가나 특유의 글씨 모양 밸런스가 예쁜지 평가해 주세요.
+
+      JSON 응답 스키마의 규격에 맞추어 반드시 한국어로 따뜻한 멘토링 톤으로 답변을 채워주세요.`;
+
+      const payload = {
+        contents: [{
+          role: "user",
+          parts: [
+            { text: userInstruction },
+            {
+              inlineData: {
+                mimeType: "image/png",
+                data: base64Image
+              }
+            }
+          ]
+        }],
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: "OBJECT",
+            properties: {
+              score: { type: "INTEGER", description: "0~100점 사이의 필기 완성도/예쁜 글씨 점수" },
+              recognizedText: { type: "STRING", description: "캔버스에서 판독해 낸 실제 히라가나 텍스트 (예: こんにちは)" },
+              koreanTranslation: { type: "STRING", description: "판독된 문장의 자연스러운 한국어 번역" },
+              romaji: { type: "STRING", description: "일본어 판독 텍스트의 로마자 발음 가이드 (예: Konnichiwa)" },
+              feedback: { type: "STRING", description: "필기 모양, 자형 밸런스에 대한 분석 피드백" },
+              writingTips: { type: "STRING", description: "획의 위치나 모양을 더 예쁘게 쓰기 위해 개선할 구체적인 요령" }
+            },
+            required: ["score", "recognizedText", "koreanTranslation", "romaji", "feedback", "writingTips"]
+          }
+        }
+      };
+
+      const result = await executeApiCall("models/gemini-3-flash-preview:generateContent", payload);
+      const textResponse = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+      
+      if (textResponse) {
+        const parsedResult = JSON.parse(textResponse);
+        
+        if (!parsedResult.recognizedText || parsedResult.recognizedText.trim() === "" || parsedResult.recognizedText.includes("인식된 글자")) {
+          throw new Error("Empty Canvas or unreadable text");
+        }
+
+        setWritingGrading(parsedResult);
+
+        // Update the current working sentence with the recognized content
+        const newSentence = {
+          japanese: parsedResult.recognizedText,
+          romaji: parsedResult.romaji,
+          korean: parsedResult.koreanTranslation,
+          description: "방금 회원님이 손수 작성하신 원고지 기반 텍스트입니다."
+        };
+        setCurrentSentence(newSentence);
+
+        // Add to history log so the user can easily switch and view old works
+        const historyItem = {
+          id: Date.now(),
+          japanese: parsedResult.recognizedText,
+          romaji: parsedResult.romaji,
+          korean: parsedResult.koreanTranslation,
+          score: parsedResult.score,
+          date: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + " 작성"
+        };
+        setHistoryList(prev => [historyItem, ...prev]);
+
+      } else {
+        throw new Error("Empty API Response");
+      }
+    } catch (error) {
+      console.error("Handwriting check error:", error);
+      setWritingGrading({
+        score: 0,
+        recognizedText: "판독에 어려움이 있습니다",
+        koreanTranslation: "판독 실패",
+        romaji: "Unreadable",
+        feedback: "캔버스에 충분히 크고 또렷하게 히라가나를 적으셨는지 확인해 주세요. 빈 원고지 상태이거나 흐린 획이 겹쳐 있으면 분석이 어렵습니다.",
+        writingTips: "획을 검정색 등 어두운 컬러로 변경하여, 원고지 가이드라인 중심선에 배치해 보세요!"
+      });
+    } finally {
+      setIsGradingWriting(false);
+    }
+  };
+
+  const startRecording = async () => {
+    if (isRecording) return;
+    setRecordingSeconds(0);
+    setUserAudioBlob(null);
+    setUserAudioUrl(null);
+    setPronunciationGrading(null);
+    audioChunksRef.current = [];
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
+        }
+      });
+
+      const options = { mimeType: 'audio/webm' };
+      const mediaRecorder = new MediaRecorder(stream, options);
+      mediaRecorderRef.current = mediaRecorder;
+
+      mediaRecorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      mediaRecorder.onstop = async () => {
+        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        setUserAudioBlob(audioBlob);
+        setUserAudioUrl(URL.createObjectURL(audioBlob));
+        stream.getTracks().forEach(track => track.stop());
+      };
+
+      mediaRecorder.start(100);
+      setIsRecording(true);
+
+      recordingTimerRef.current = setInterval(() => {
+        setRecordingSeconds((prev) => {
+          if (prev >= 15) { 
+            stopRecording();
+            return 15;
+          }
+          return prev + 1;
+        });
+      }, 1000);
+
+    } catch (err) {
+      console.error("Microphone access failed", err);
+    }
+  };
+
+  const stopRecording = () => {
+    if (!isRecording) return;
+    setIsRecording(false);
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+  };
+
+  const evaluatePronunciation = async () => {
+    if (!userAudioBlob || !currentSentence) return;
+    setIsGradingPronunciation(true);
+    setPronunciationGrading(null);
+
+    try {
+      const base64Audio = await blobToBase64(userAudioBlob);
+
+      const userInstruction = `이 오디오는 사용자가 직접 원고지에 쓰고 판독된 일본어 문장인 "${currentSentence.japanese}" (로마자 독음: "${currentSentence.romaji}")를 실제로 소리 내어 읽은 파일입니다.
+      
+      목표 발음 문장과 사용자의 목소리 음성을 상세히 대조하여 다음 기준으로 채점하고 친절한 조언을 출력해 주세요.
+      
+      평가 핵심:
+      - 발음 정확성(Accuracy): 개별 음소(히라가나 발음, 탁음/반탁음, 촉음, 장단음 포함)가 올바르게 소리 났는지 여부.
+      - 억양 및 자연스러움(Fluency): 인위적인 끊김 없이 자연스럽고 매끄러운지 분석.
+      - 억양 개선점과 칭찬할 점을 구체적인 한국어 단어로 피드백해 주세요.`;
+
+      const payload = {
+        contents: [{
+          role: "user",
+          parts: [
+            { text: userInstruction },
+            {
+              inlineData: {
+                mimeType: "audio/webm",
+                data: base64Audio
+              }
+            }
+          ]
+        }],
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: "OBJECT",
+            properties: {
+              score: { type: "INTEGER", description: "0부터 100까지의 종합적인 발음 성취도 점수" },
+              level: { type: "STRING", description: "전반적인 발음 레벨 (Professional, Natural, Basic, Needs Practice 중 하나 택일)" },
+              feedback: { type: "STRING", description: "어디가 우수하며 어떤 특정 자음/모음이 원어민 발음과 엇나갔는지 상냥하게 알려주는 한국어 평" },
+              improvementTips: { type: "STRING", description: "더 부드러운 일본어 악센트를 얻기 위해 실천할 수 있는 억양 꿀팁" }
+            },
+            required: ["score", "level", "feedback", "improvementTips"]
+          }
+        }
+      };
+
+      const result = await executeApiCall("models/gemini-3-flash-preview:generateContent", payload);
+      const textResponse = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+
+      if (textResponse) {
+        const parsedResult = JSON.parse(textResponse);
+        setPronunciationGrading(parsedResult);
+      } else {
+        throw new Error("Empty Audio Response");
+      }
+
+    } catch (error) {
+      console.error("Pronunciation check error:", error);
+      setPronunciationGrading({
+        score: 0,
+        level: "Needs Practice",
+        feedback: "오디오 녹음 상태가 너무 작거나 마이크 환경에 잡음이 섞여 정확히 파악되지 않았을 수 있습니다.",
+        improvementTips: "주변 소음을 줄이고 일본어 특유의 높낮이와 억양을 살려 한 번 더 녹음해 주세요."
+      });
+    } finally {
+      setIsGradingPronunciation(false);
+    }
+  };
+
+  const handleSelectHistory = (item) => {
+    setCurrentSentence({
+      japanese: item.japanese,
+      romaji: item.romaji,
+      korean: item.korean,
+      description: "히스토리 도감에서 선택된 연습용 일본어 문장입니다."
+    });
+    setWritingGrading(null);
+    setPronunciationGrading(null);
+    setUserAudioBlob(null);
+    setUserAudioUrl(null);
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-tr from-rose-50 via-sky-50 to-emerald-50 text-slate-800 font-sans pb-16">
+      
+      {/* Dynamic Header */}
+      <header className="bg-white/80 backdrop-blur-md sticky top-0 z-40 border-b border-rose-100 shadow-sm transition-all">
+        <div className="max-w-6xl mx-auto px-4 py-3.5 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 bg-gradient-to-br from-rose-400 to-pink-500 rounded-2xl flex items-center justify-center text-white text-lg font-bold shadow-md shadow-rose-200">
+              🌸
+            </div>
+            <div>
+              <h1 className="text-xl font-extrabold tracking-tight bg-gradient-to-r from-rose-600 via-pink-600 to-emerald-600 bg-clip-text text-transparent">
+                히라가나 가든 <span className="font-light text-sm text-slate-500">Free Write & Speak</span>
+              </h1>
+              <p className="text-xs text-emerald-600 font-semibold flex items-center gap-1">
+                <Sparkles className="w-3 h-3 text-amber-500 animate-spin" />
+                목표 문장 제한 없는 내 마음대로 자유형 AI 일본어 학교
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-100 rounded-xl px-3 py-1.5 text-xs sm:text-sm">
+              <span className="text-emerald-700 font-bold">🗣️ 목소리:</span>
+              <select
+                value={selectedVoice}
+                onChange={(e) => setSelectedVoice(e.target.value)}
+                className="bg-transparent font-medium text-slate-700 focus:outline-none cursor-pointer text-xs"
+              >
+                <option value="Aoede">보이스 A (Aoede - 다정함)</option>
+                <option value="Leda">보이스 B (Leda - 명랑함)</option>
+                <option value="Kore">보이스 C (Kore - 명확함)</option>
+                <option value="Puck">보이스 D (Puck - 장난기)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Grid Wrapper */}
+      <main className="max-w-6xl mx-auto px-4 mt-6 grid grid-cols-1 lg:grid-cols-12 gap-8">
+        
+        {/* Left column: My Written History Book & Guide */}
+        <section className="lg:col-span-4 flex flex-col gap-6">
+          
+          {/* Instructions Box */}
+          <div className="bg-white/90 rounded-3xl p-5 border border-rose-100 shadow-sm relative overflow-hidden">
+            <div className="absolute right-0 top-0 translate-x-3 -translate-y-3 text-7xl opacity-5 select-none">🌸</div>
+            <h2 className="text-base font-extrabold text-slate-800 mb-2 flex items-center gap-1.5">
+              <BookOpen className="w-5 h-5 text-rose-500" />
+              가든 자유 학습 가이드
+            </h2>
+            <ol className="text-xs text-slate-600 space-y-2.5 list-decimal pl-4 font-medium leading-relaxed">
+              <li>
+                <strong className="text-rose-600">쓰기 캔버스</strong>에 연습하고 싶은 단어 또는 문장을 마우스나 터치로 자유롭게 필기하세요.
+              </li>
+              <li>
+                <strong className="text-rose-600">필기 채점하기</strong> 버튼을 누르면 AI가 글씨를 인식하여 번역과 로마자를 추출하고 글씨 예쁨도를 채점합니다.
+              </li>
+              <li>
+                문장이 성공적으로 판독되면, <strong className="text-emerald-600">발음 녹음 탭</strong>으로 넘어가 본인의 목소리를 녹음하고 정확도 채점을 받아보세요!
+              </li>
+            </ol>
+          </div>
+
+          {/* User History Tracker */}
+          <div className="bg-white/95 rounded-3xl p-5 border border-slate-100 shadow-sm flex flex-col flex-1">
+            <div className="flex items-center justify-between mb-4 border-b border-slate-100 pb-3">
+              <h3 className="font-extrabold text-sm text-slate-700 flex items-center gap-1.5">
+                <History className="w-4 h-4 text-emerald-500" />
+                내가 쓴 문장 도감
+              </h3>
+              <span className="text-xs bg-rose-50 border border-rose-100 text-rose-600 px-2.5 py-0.5 rounded-full font-bold">
+                {historyList.length}개 발견
+              </span>
+            </div>
+
+            {historyList.length === 0 ? (
+              <div className="text-center py-10 text-slate-400">
+                <PenTool className="w-8 h-8 mx-auto opacity-35 mb-2" />
+                <p className="text-xs font-semibold">아직 성공적으로 기록된 문장이 없네요.</p>
+                <p className="text-[10px] mt-1">캔버스에 히라가나를 쓰고 인식시키면 자동 등록됩니다!</p>
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+                {historyList.map((item) => (
+                  <button
+                    key={item.id}
+                    onClick={() => handleSelectHistory(item)}
+                    className={`w-full text-left p-3 rounded-2xl transition-all border flex items-center justify-between gap-3 ${
+                      currentSentence?.japanese === item.japanese
+                        ? "bg-gradient-to-r from-rose-500 to-pink-500 text-white border-transparent shadow-md"
+                        : "bg-slate-50/50 hover:bg-slate-50 text-slate-700 border-slate-100"
+                    }`}
+                  >
+                    <div className="truncate flex-1">
+                      <p className={`font-black text-base ${currentSentence?.japanese === item.japanese ? "text-white" : "text-rose-600"}`}>
+                        {item.japanese}
+                      </p>
+                      <p className={`text-xs truncate font-medium mt-0.5 ${currentSentence?.japanese === item.japanese ? "text-rose-100" : "text-slate-400"}`}>
+                        {item.korean}
+                      </p>
+                    </div>
+                    <div className="flex flex-col items-end gap-1 shrink-0">
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                        currentSentence?.japanese === item.japanese ? "bg-white/20 text-white" : "bg-emerald-50 text-emerald-600 border border-emerald-100"
+                      }`}>
+                        필기 {item.score}점
+                      </span>
+                      <span className={`text-[9px] ${currentSentence?.japanese === item.japanese ? "text-rose-200" : "text-slate-400"}`}>
+                        {item.date}
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Right column: Interactive Sandbox (Canvas & Speaking Workspace) */}
+        <section className="lg:col-span-8 flex flex-col gap-6">
+          
+          {/* Active Target Banner (Dynamically changes based on Handwriting OCR) */}
+          <div className="bg-gradient-to-r from-emerald-500 to-teal-600 rounded-3xl p-6 text-white shadow-md relative overflow-hidden">
+            <div className="absolute right-[-10px] bottom-[-15px] text-7xl opacity-10">🌿</div>
+            <div className="relative z-10">
+              <span className="text-[10px] bg-white/20 text-white font-extrabold px-3 py-1 rounded-full border border-white/20 uppercase tracking-widest">
+                현재 활성화된 내 문장
+              </span>
+              
+              <div className="mt-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-3xl sm:text-4xl font-black tracking-wide">
+                    {currentSentence ? currentSentence.japanese : "원고지에 글씨를 쓰세요!"}
+                  </h2>
+                  {currentSentence && (
+                    <p className="text-sm text-emerald-100 font-bold mt-1 tracking-wider">
+                      [ {currentSentence.romaji} ]
+                    </p>
+                  )}
+                </div>
+
+                {currentSentence && (
+                  <div className="flex flex-col items-start md:items-end gap-1.5 shrink-0">
+                    <span className="bg-white text-emerald-800 text-xs font-black px-4 py-1.5 rounded-full shadow-sm">
+                      🇰🇷 번역: {currentSentence.korean}
+                    </span>
+                    <button
+                      onClick={playNativeSpeech}
+                      disabled={isPlayingNative}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                        isPlayingNative 
+                          ? "bg-white/20 border-white/10 cursor-not-allowed" 
+                          : "bg-white/10 hover:bg-white/20 border-white/20"
+                      }`}
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      {isPlayingNative ? "읽는 중..." : "AI 목소리 발음 듣기"}
+                    </button>
+                  </div>
+                )}
+              </div>
+              <p className="text-xs text-emerald-100 opacity-90 mt-4 italic">
+                "{currentSentence ? currentSentence.description : "학습할 히라가나를 쓰면 AI가 실시간으로 분석해 줍니다."}"
+              </p>
+            </div>
+          </div>
+
+          {/* Functional Tabs */}
+          <div className="flex border border-slate-200 bg-white p-1.5 rounded-2xl shadow-sm">
+            <button
+              onClick={() => setActiveTab("writing")}
+              className={`flex-1 py-3 px-4 text-center rounded-xl font-black text-xs sm:text-sm transition-all flex items-center justify-center gap-2 ${
+                activeTab === "writing"
+                  ? "bg-gradient-to-r from-rose-500 to-pink-500 text-white shadow-sm"
+                  : "text-slate-500 hover:text-slate-700"
+              }`}
+            >
+              <PenTool className="w-4 h-4" />
+              ✍️ 원고지 히라가나 자유 쓰기
+            </button>
+            <button
+              onClick={() => {
+                setActiveTab("speaking");
+                setUserAudioBlob(null);
+                setUserAudioUrl(null);
+                setPronunciationGrading(null);
+              }}
+              className={`flex-1 py-3 px-4 text-center rounded-xl font-black text-xs sm:text-sm transition-all flex items-center justify-center gap-2 ${
+                activeTab === "speaking"
+                  ? "bg-gradient-to-r from-rose-500 to-pink-500 text-white shadow-sm"
+                  : "text-slate-500 hover:text-slate-700"
+              }`}
+            >
+              <Mic className="w-4 h-4" />
+              🎤 내 발음 녹음 & 평가받기
+            </button>
+          </div>
+
+          {/* TAB 1: Writing Sandbox */}
+          {activeTab === "writing" && (
+            <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-sm space-y-5">
+              
+              {/* Brush Settings Header */}
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h3 className="font-extrabold text-base text-slate-800 flex items-center gap-2">
+                    <FileText className="w-5 h-5 text-rose-500" />
+                    30칸 격자 칠판
+                  </h3>
+                  <p className="text-xs text-slate-400">1번 칸부터 한 칸에 한 글자씩 원하는 일본어(히라가나) 문장을 직접 그리듯이 작성하세요.</p>
+                </div>
+                
+                <div className="flex items-center gap-3 bg-slate-50 p-2 rounded-2xl border border-slate-100">
+                  <div className="flex gap-1.5 border-r border-slate-200 pr-3">
+                    {["#1E293B", "#EF4444", "#3B82F6", "#10B981"].map((color) => (
+                      <button
+                        key={color}
+                        onClick={() => setBrushColor(color)}
+                        className={`w-5 h-5 rounded-full transition-all border ${
+                          brushColor === color ? "scale-125 border-slate-800 ring-2 ring-rose-200" : "border-transparent"
+                        }`}
+                        style={{ backgroundColor: color }}
+                      />
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] font-bold text-slate-400">선 두께:</span>
+                    <input
+                      type="range"
+                      min="3"
+                      max="12"
+                      value={brushWidth}
+                      onChange={(e) => setBrushWidth(parseInt(e.target.value, 10))}
+                      className="w-16 accent-rose-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Grid Drawing Canvas */}
+              <div className="relative w-full bg-slate-50 rounded-2xl border border-slate-200 overflow-hidden shadow-inner" style={{ minHeight: "260px" }}>
+                <canvas
+                  ref={canvasRef}
+                  onMouseDown={startDrawing}
+                  onMouseMove={draw}
+                  onMouseUp={stopDrawing}
+                  onMouseLeave={stopDrawing}
+                  onTouchStart={startDrawing}
+                  onTouchMove={draw}
+                  onTouchEnd={stopDrawing}
+                  className="block w-full touch-none"
+                />
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <button
+                  onClick={clearCanvas}
+                  className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  처음부터 다시 쓰기
+                </button>
+
+                <button
+                  onClick={checkHandwriting}
+                  disabled={isGradingWriting}
+                  className="px-6 py-3 bg-gradient-to-r from-rose-500 to-pink-500 hover:from-rose-600 hover:to-pink-600 disabled:opacity-50 text-white rounded-2xl text-xs sm:text-sm font-extrabold shadow-md shadow-rose-100 transition-all transform hover:scale-[1.01] flex items-center gap-2"
+                >
+                  {isGradingWriting ? (
+                    <>
+                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                      AI 글씨 인식 및 분석 중...
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4 text-amber-300 animate-pulse" />
+                      필기 인식 및 채점하기
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Handwriting Grade Result Box */}
+              {writingGrading && (
+                <div className={`mt-6 rounded-2xl p-5 border ${
+                  writingGrading.score >= 80 
+                    ? "bg-emerald-50/50 border-emerald-200" 
+                    : writingGrading.score >= 50 
+                    ? "bg-amber-50/50 border-amber-200" 
+                    : "bg-rose-50/50 border-rose-200"
+                }`}>
+                  <div className="flex items-center justify-between mb-4 pb-4 border-b border-dashed border-slate-200">
+                    <div>
+                      <h4 className="font-extrabold text-sm sm:text-base text-slate-700">🎨 필기체 OCR 채점 결과서</h4>
+                      <p className="text-[10px] sm:text-xs text-slate-400">글자 자형의 비율과 원고지 정렬 상태 완성도</p>
+                    </div>
+
+                    <div className="text-right">
+                      <span className={`text-3xl sm:text-4xl font-black ${
+                        writingGrading.score >= 80 ? "text-emerald-600" : writingGrading.score >= 50 ? "text-amber-600" : "text-rose-600"
+                      }`}>
+                        {writingGrading.score}
+                      </span>
+                      <span className="text-xs font-bold text-slate-400"> / 100점</span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <div className="bg-white/80 p-3 rounded-xl border border-slate-100">
+                        <span className="text-[10px] font-extrabold text-rose-500 uppercase block mb-1">인식된 일본어</span>
+                        <p className="text-lg font-black text-slate-700 tracking-wider">
+                          {writingGrading.recognizedText || "인식 실패"}
+                        </p>
+                      </div>
+                      
+                      <div className="bg-white/80 p-3 rounded-xl border border-slate-100">
+                        <span className="text-[10px] font-extrabold text-indigo-500 block mb-1">로마자 음독</span>
+                        <p className="text-sm font-bold text-slate-600">
+                          {writingGrading.romaji || "-"}
+                        </p>
+                      </div>
+
+                      <div className="bg-white/80 p-3 rounded-xl border border-slate-100">
+                        <span className="text-[10px] font-extrabold text-emerald-500 block mb-1">자연스러운 번역</span>
+                        <p className="text-sm font-extrabold text-slate-700 truncate">
+                          {writingGrading.koreanTranslation || "-"}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="bg-white/80 p-4 rounded-xl border border-slate-100 space-y-1.5">
+                      <h5 className="text-[10px] font-extrabold text-slate-500 flex items-center gap-1">🌸 글자 분석 총평:</h5>
+                      <p className="text-xs sm:text-sm text-slate-600 leading-relaxed font-medium">
+                        {writingGrading.feedback}
+                      </p>
+                    </div>
+
+                    <div className="bg-rose-50/50 p-4 rounded-xl border border-rose-100">
+                      <h5 className="text-[10px] font-extrabold text-rose-600 flex items-center gap-1">
+                        💡 펜 정밀 터치 개선 가이드:
+                      </h5>
+                      <p className="text-xs sm:text-sm text-slate-700 leading-relaxed mt-1">
+                        {writingGrading.writingTips}
+                      </p>
+                    </div>
+
+                    <div className="bg-emerald-500 text-white rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 mt-2">
+                      <span className="text-xs font-bold">🎉 이 문장으로 발음 교정 및 듣기 평가를 받으시겠습니까?</span>
+                      <button
+                        onClick={() => {
+                          setActiveTab("speaking");
+                          setUserAudioBlob(null);
+                          setUserAudioUrl(null);
+                        }}
+                        className="bg-white text-emerald-800 text-xs font-bold px-3 py-1 rounded-lg hover:bg-slate-100 transition-all shrink-0"
+                      >
+                        발음 평가하러 가기 ➔
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 2: Speaking Evaluation */}
+          {activeTab === "speaking" && (
+            <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-sm space-y-6">
+              <div>
+                <h3 className="font-extrabold text-base text-slate-800 flex items-center gap-1.5">
+                  <Mic className="w-5 h-5 text-emerald-500" />
+                  실시간 발음 진단
+                </h3>
+                <p className="text-xs text-slate-400">
+                  위 녹색 박스에 등록된 <strong className="text-rose-600">"{currentSentence.japanese}"</strong>를 보고 마이크를 향해 읽어보세요.
+                </p>
+              </div>
+
+              {/* Dynamic Interactive Microphone Area */}
+              <div className="flex flex-col items-center justify-center p-8 bg-slate-50/70 rounded-2xl border border-slate-200 space-y-4">
+                
+                <div className="relative">
+                  {isRecording && (
+                    <>
+                      <span className="absolute inset-0 bg-rose-400 rounded-full animate-ping opacity-30"></span>
+                      <span className="absolute inset-[-10px] bg-rose-300 rounded-full animate-pulse opacity-15"></span>
+                    </>
+                  )}
+                  <button
+                    onClick={isRecording ? stopRecording : startRecording}
+                    className={`w-20 h-20 rounded-full flex items-center justify-center text-white transition-all transform hover:scale-105 shadow-lg ${
+                      isRecording 
+                        ? "bg-gradient-to-r from-rose-500 to-red-600 shadow-rose-200" 
+                        : "bg-gradient-to-r from-emerald-500 to-teal-500 shadow-emerald-200"
+                    }`}
+                  >
+                    <span className="text-3xl">{isRecording ? <Square className="w-8 h-8 text-white fill-white" /> : <Mic className="w-8 h-8 text-white" />}</span>
+                  </button>
+                </div>
+
+                <div className="text-center">
+                  <p className={`font-black text-sm ${isRecording ? "text-rose-600" : "text-slate-600"}`}>
+                    {isRecording ? "내 목소리 청취 중..." : "녹음 아이콘을 클릭한 뒤 말하기"}
+                  </p>
+                  <p className="text-xs text-slate-400 mt-1">
+                    {isRecording ? `자동 중단 대기 시간: ${recordingSeconds}초 / 15초` : "일본어 발음에 텐션을 주어 또박또박 말해 보세요!"}
+                  </p>
+                </div>
+
+                {userAudioUrl && !isRecording && (
+                  <div className="w-full max-w-sm bg-white border border-slate-200 p-3 rounded-2xl flex items-center gap-3 shadow-inner">
+                    <span className="text-xs font-bold text-slate-500 shrink-0">재생:</span>
+                    <audio src={userAudioUrl} controls className="flex-1 h-8 max-w-[200px]" />
+                  </div>
+                )}
+              </div>
+
+              {/* Grading Execution Button */}
+              {userAudioBlob && !isRecording && (
+                <div className="flex justify-center">
+                  <button
+                    onClick={evaluatePronunciation}
+                    disabled={isGradingPronunciation}
+                    className="px-10 py-3 bg-gradient-to-r from-teal-500 to-emerald-500 hover:from-teal-600 hover:to-emerald-600 disabled:opacity-50 text-white rounded-2xl text-xs sm:text-sm font-extrabold shadow-lg shadow-teal-100 transition-all transform hover:scale-[1.01] flex items-center gap-2"
+                  >
+                    {isGradingPronunciation ? (
+                      <>
+                        <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                        AI 억양 & 음성 주파수 대조 중...
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-4 h-4" />
+                        내 발음 정확도 평가서 확인하기
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+
+              {/* Pronunciation evaluation panel */}
+              {pronunciationGrading && (
+                <div className={`mt-6 rounded-2xl p-5 border ${
+                  pronunciationGrading.score >= 80 
+                    ? "bg-emerald-50/50 border-emerald-200" 
+                    : pronunciationGrading.score >= 50 
+                    ? "bg-amber-50/50 border-amber-200" 
+                    : "bg-rose-50/50 border-rose-200"
+                }`}>
+                  <div className="flex items-center justify-between mb-4 pb-4 border-b border-dashed border-slate-200">
+                    <div>
+                      <h4 className="font-extrabold text-sm sm:text-base text-slate-700">🗣️ 일본어 스피킹 성적표</h4>
+                      <p className="text-[10px] sm:text-xs text-slate-400">발음 청음 결과 및 장단음 매칭 평가</p>
+                    </div>
+
+                    <div className="text-right">
+                      <span className={`text-3xl sm:text-4xl font-black ${
+                        pronunciationGrading.score >= 80 ? "text-emerald-600" : pronunciationGrading.score >= 50 ? "text-amber-600" : "text-rose-600"
+                      }`}>
+                        {pronunciationGrading.score}
+                      </span>
+                      <span className="text-xs font-bold text-slate-400"> / 100점</span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="bg-white/80 p-3 rounded-xl border border-slate-100">
+                        <span className="text-[10px] font-extrabold text-indigo-500 block mb-0.5">판독 레벨 등급</span>
+                        <p className={`text-base font-black ${
+                          pronunciationGrading.level === "Professional" || pronunciationGrading.level === "Natural"
+                            ? "text-emerald-600"
+                            : "text-amber-600"
+                        }`}>
+                          🏅 {pronunciationGrading.level || "Practice Needed"}
+                        </p>
+                      </div>
+                      
+                      <div className="bg-white/80 p-3 rounded-xl border border-slate-100">
+                        <span className="text-[10px] font-extrabold text-rose-500 block mb-0.5">목표 원어 발음</span>
+                        <p className="text-sm font-black text-slate-600">
+                          {currentSentence.romaji}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="bg-white/80 p-4 rounded-xl border border-slate-100 space-y-1.5">
+                      <h5 className="text-[10px] font-extrabold text-slate-500">🌸 세부 교정 피드백:</h5>
+                      <p className="text-xs sm:text-sm text-slate-600 leading-relaxed font-medium">
+                        {pronunciationGrading.feedback}
+                      </p>
+                    </div>
+
+                    <div className="bg-teal-50/50 p-4 rounded-xl border border-teal-100">
+                      <h5 className="text-[10px] font-extrabold text-teal-600 flex items-center gap-1">
+                        🎯 원어민 속도 & 악센트 팁:
+                      </h5>
+                      <p className="text-xs sm:text-sm text-slate-700 leading-relaxed mt-1">
+                        {pronunciationGrading.improvementTips}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      </main>
+    </div>
+  );
+}
